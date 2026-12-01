@@ -2087,6 +2087,90 @@ function yearMovies(year){
     .sort(function(a,b){ return String(a.watchedMonth).localeCompare(String(b.watchedMonth)); });
 }
 
+/* ── 어워즈 투표 안내 ── 회원 각자에게 DM으로 보낸다
+   투표가 열려 있어도 알려주지 않으면 아무도 모른다. 마감 전 재안내도 여기서 한다. */
+function awardsNoticeText(year, deadline, when){
+  const url = location.origin + location.pathname;
+  const cnt = yearMovies(year).length;
+  return [
+    '🏆 ' + year + ' 씨네시스 어워즈 투표',
+    '',
+    '올해 함께 본 영화 ' + cnt + '편 중 올해의 영화를 뽑아주세요.',
+    '',
+    '투표 마감 · ' + deadline,
+    '결과 발표 · ' + when,
+    '한줄평을 남겨주시면 발표할 때 함께 소개합니다.',
+    '',
+    '씨네시스 앱 → 라이브러리 → 어워즈',
+    url
+  ].join('\n');
+}
+
+async function sendPlainDMs(list, text){
+  const payload = [], noEmail = [];
+  list.forEach(m => {
+    const e = (m.email || '').trim();
+    if(!e){ noEmail.push(m.name); return; }
+    payload.push({ email: e, name: m.name, text: text });
+  });
+  if(!payload.length){ toast('보낼 대상이 없습니다'); return 0; }
+  try{
+    const r = await slackDM(payload);
+    const results = r.results || [];
+    const sent = results.filter(x => x.ok).length;
+    const failed = results.filter(x => !x.ok);
+    if(!failed.length && !noEmail.length) toast(sent + '명에게 각각 DM을 보냈습니다 ✓');
+    else toast(sent + '명 발송 · 실패 ' + (failed.length + noEmail.length) + '명 (' +
+      failed.map(x => x.error).concat(noEmail.map(x => x + ' 이메일 없음')).slice(0,2).join(', ') + ')');
+    return sent;
+  }catch(e){
+    toast('발송 실패 — ' + e.message);
+    return 0;
+  }
+}
+
+async function openAwardsNoticeModal(year){
+  if(!isAdmin()){ toast('권한이 없습니다'); return; }
+  const aw = awardsCache[year] || await loadAwards(year);
+  const voted = new Set(Object.keys(aw.votes || {}));
+  const all = monthMembers(curId).filter(m => !m.leaveDate);
+  const notYet = all.filter(m => !voted.has(m.id));
+  const act = (curId || '').slice(0,4) === year ? ((cur.dateVote || {}).confirmed || '') : '';
+  const when = act ? (Number(act.slice(5,7)) + '월 ' + Number(act.slice(8,10)) + '일 모임') : '송년회 당일';
+  const deadline = '모임 전날까지';
+
+  const body =
+    '<div class="field"><label>받는 사람</label>' +
+      '<select id="awnWho" style="width:100%;">' +
+        '<option value="all">전체 ' + all.length + '명</option>' +
+        '<option value="notyet"' + (voted.size ? ' selected' : '') + '>아직 투표 안 한 ' + notYet.length + '명</option>' +
+      '</select>' +
+      '<div id="awnWhoList" style="font-size:11.5px;color:var(--ink3);margin-top:6px;line-height:1.6;"></div>' +
+    '</div>' +
+    '<div class="field"><label>보낼 내용 (고칠 수 있습니다)</label>' +
+      '<textarea id="awnText" rows="11" style="width:100%;font-size:12.5px;line-height:1.7;">' +
+        esc(awardsNoticeText(year, deadline, when)) + '</textarea></div>' +
+    (aw.open ? '' : '<div style="font-size:12px;color:var(--rose,#b5534f);line-height:1.6;">' +
+      '투표가 아직 열려 있지 않습니다 — 먼저 투표 열기를 눌러주세요.</div>');
+
+  openModal('📨 어워즈 투표 안내', body, async function(){
+    const who = document.getElementById('awnWho').value;
+    const text = (document.getElementById('awnText').value || '').trim();
+    if(!text){ toast('보낼 내용이 없습니다'); return false; }
+    const list = who === 'all' ? all : notYet;
+    if(!list.length){ toast('보낼 대상이 없습니다'); return false; }
+    await sendPlainDMs(list, text);
+  }, '보내기', 'primary');
+
+  const sel = document.getElementById('awnWho');
+  const box = document.getElementById('awnWhoList');
+  const paint = () => {
+    const list = sel.value === 'all' ? all : notYet;
+    box.textContent = list.length ? list.map(m => m.name).join(', ') : '없습니다';
+  };
+  if(sel){ sel.onchange = paint; paint(); }
+}
+
 async function openAwardsModal(){
   const year = (curId || '').slice(0, 4) || String(new Date().getFullYear());
   const aw = await loadAwards(year);
@@ -2103,6 +2187,7 @@ async function openAwardsModal(){
     if(v && v.movieId) tally[v.movieId] = (tally[v.movieId] || 0) + 1;
   });
   const total = Object.keys(aw.votes || {}).length;
+  const notVoted = monthMembers(curId).filter(m => !m.leaveDate && !(aw.votes || {})[m.id]).length;
   const ranked = movies.map(function(m){ return { m: m, n: tally[m.id] || 0 }; })
     .sort(function(a,b){ return b.n - a.n; });
 
@@ -2146,8 +2231,13 @@ async function openAwardsModal(){
       : '');
 
   const adminUI = isAdmin()
-    ? '<div style="margin-top:12px;"><button class="btn sm ' + (aw.open ? 'ghost' : 'primary') + '" id="awToggle" style="font-size:11.5px;">' +
-      (aw.open ? '투표 마감' : '투표 열기') + '</button></div>'
+    ? '<div style="margin-top:12px;display:flex;gap:6px;">' +
+      '<button class="btn sm ' + (aw.open ? 'ghost' : 'primary') + '" id="awToggle" style="font-size:11.5px;">' +
+        (aw.open ? '투표 마감' : '투표 열기') + '</button>' +
+      '<button class="btn sm ghost" id="awNotice" style="font-size:11.5px;">📨 투표 안내</button>' +
+      '<span style="margin-left:auto;font-size:11px;color:var(--ink3);align-self:center;">' +
+        total + '/' + movies.length + '편 · 미투표 ' + Math.max(0, notVoted) + '명</span>' +
+    '</div>'
     : '';
 
   const canVote = !!(myId && aw.open);
@@ -2159,6 +2249,9 @@ async function openAwardsModal(){
       const ok = await saveAwards(year);
       toast(ok ? '투표했습니다 ✓' : '저장에 실패했습니다');
     }, canVote ? '투표하기' : '확인', 'primary');
+
+  const nt = document.getElementById('awNotice');
+  if(nt) nt.onclick = function(){ closeModal(); openAwardsNoticeModal(year); };
 
   const tg = document.getElementById('awToggle');
   if(tg) tg.onclick = async function(){
