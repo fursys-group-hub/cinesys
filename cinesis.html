@@ -2099,7 +2099,7 @@ function awardsNoticeText(year, deadline, when){
     '',
     '투표 마감 · ' + deadline,
     '결과 발표 · ' + when,
-    '한줄평을 남겨주시면 발표할 때 함께 소개합니다.',
+    '한줄평을 남겨주시면 발표할 때 함께 소개합니다. 이름은 보이지 않습니다.',
     '',
     '씨네시스 앱 → 라이브러리 → 어워즈',
     url
@@ -2219,14 +2219,19 @@ async function openAwardsModal(){
       }).join('') +
     '</div>' +
     (comments.length
-      ? '<div style="font-size:10px;font-weight:700;color:var(--ink3);letter-spacing:.8px;margin:12px 0 5px;">한줄평</div>' +
+      ? '<div style="font-size:10px;font-weight:700;color:var(--ink3);letter-spacing:.8px;margin:12px 0 5px;">한줄평 · 익명</div>' +
         '<div style="max-height:150px;overflow:auto;font-size:12.5px;line-height:1.7;">' +
+        /* 한줄평은 누가 썼는지 보이지 않는다 — 이름 없이 영화 제목만 둔다.
+           투표한 순서로도 짐작되지 않도록 제목·내용 순으로 다시 늘어놓는다. */
         comments.map(function(k){
           const v = aw.votes[k];
-          const mem = members.find(function(x){ return x.id === k; });
           const mv = movies.find(function(x){ return x.id === v.movieId; });
-          return '<div style="padding:4px 0;border-bottom:1px solid var(--line);"><b>' + esc(mem ? mem.name : '') + '</b> · ' +
-            esc(mv ? mv.title : '') + '<br><span style="color:var(--ink2);">' + esc(v.comment) + '</span></div>';
+          return { title: mv ? mv.title : '', comment: v.comment || '' };
+        }).sort(function(a, b){
+          return a.title.localeCompare(b.title, 'ko') || a.comment.localeCompare(b.comment, 'ko');
+        }).map(function(c){
+          return '<div style="padding:4px 0;border-bottom:1px solid var(--line);"><b>' + esc(c.title) + '</b>' +
+            '<br><span style="color:var(--ink2);">' + esc(c.comment) + '</span></div>';
         }).join('') + '</div>'
       : '');
 
