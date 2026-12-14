@@ -1424,7 +1424,7 @@ async function adminLogin(){
   if(!authReady()){ toast('로그인 설정(FIREBASE_API_KEY)이 아직 없습니다'); return; }
   openModal('관리자 로그인',
     `<p style="font-size:12.5px;color:var(--ink2);line-height:1.7;margin-bottom:12px">
-       멤버 관리와 계좌번호 · 휴대폰 번호는 로그인한 운영진만 볼 수 있습니다.<br>
+       멤버 관리는 로그인한 운영진만 볼 수 있습니다.<br>
        <span style="color:var(--ink3)">이름 선택과는 다른 계정입니다. 사내 EP 비밀번호와는 무관합니다.</span></p>
      <div class="field"><label>이메일</label><input id="alEmail" type="email" autocomplete="username" placeholder="example@fursys.com"></div>
      <div class="field"><label>비밀번호</label><input id="alPw" type="password" autocomplete="current-password"></div>
@@ -4505,10 +4505,7 @@ function addMember(){
        <div class="field"><label>탈퇴일자</label><input id="em-leave" type="date"></div>
      </div>
      <div class="field"><label>타 동호회</label><input id="em-other" type="text" placeholder="예) 오르밍 (없으면 비워두세요)"></div>
-     <div class="grid2">
-       <div class="field"><label>은행</label><input id="em-b" type="text" placeholder="은행명"></div>
-       <div class="field"><label>계좌번호</label><input id="em-a" type="text" placeholder="계좌번호"></div>
-     </div>`,
+`,
     ()=>{
       const name=document.getElementById('em-n').value.trim();
       if(!name){toast('이름을 입력하세요');return false;}
