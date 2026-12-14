@@ -1032,16 +1032,15 @@ let library = [];
 const uid = () => Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 
 // 이미지 업로드 전 압축 (max 1024px, JPEG 72%) — Firebase 10MB 제한 대응
-function compressImage(dataUrl){
+function compressImage(dataUrl, MAX=1024, Q=0.72){
   return new Promise(resolve=>{
     const img=new Image();
     img.onload=()=>{
-      const MAX=1024;
       let w=img.width, h=img.height;
       if(w>MAX||h>MAX){ if(w>h){h=Math.round(h*MAX/w);w=MAX;}else{w=Math.round(w*MAX/h);h=MAX;} }
       const c=document.createElement('canvas'); c.width=w; c.height=h;
       c.getContext('2d').drawImage(img,0,0,w,h);
-      resolve(c.toDataURL('image/jpeg',0.72));
+      resolve(c.toDataURL('image/jpeg',Q));
     };
     img.onerror=()=>resolve(dataUrl);
     img.src=dataUrl;
@@ -4636,7 +4635,10 @@ function renderLibrary(){
     return;
   }
   if(empty) empty.style.display='none';
-  if(cnt) cnt.textContent=library.length+' FILMS';
+  /* 영화가 아닌 항목(행사·후기)도 들어오므로 편수와 나눠 센다 */
+  const films=library.filter(e=>(e.kind||'movie')==='movie').length;
+  const others=library.length-films;
+  if(cnt) cnt.textContent=films+' FILMS'+(others?' · '+others+' MORE':'');
   const sorted=[...library].sort((a,b)=>b.watchedMonth.localeCompare(a.watchedMonth));
   grid.innerHTML=sorted.map(renderLibCard).join('');
 }
@@ -4653,6 +4655,7 @@ function libMonthLabel(id){
 }
 
 function renderLibCard(e){
+  if((e.kind||'movie')==='event') return renderLibEventCard(e);
   const poster=e.posterUrl
     ? `<img src="${esc(e.posterUrl)}" alt="${esc(e.title)}" loading="lazy" style="width:100%;height:100%;object-fit:cover;display:block;">`
     : `<div class="lib-ph"><span style="font-size:22px;opacity:.45">🎬</span><span class="lib-ph-t">${esc(e.title)}</span></div>`;
@@ -4677,10 +4680,33 @@ function renderLibCard(e){
     </div></div>`;
 }
 
+/* 영화가 아닌 항목 — 사진과 제목만 있는 카드. 평점·관객수 줄은 없다. */
+function renderLibEventCard(e){
+  const img=e.posterUrl
+    ? `<img class="zoomable" src="${esc(e.posterUrl)}" alt="${esc(e.title)}" loading="lazy" onclick="openImageViewer(this.src, this.alt)" style="width:100%;height:100%;object-fit:cover;display:block;">`
+    : `<div class="lib-ph"><span style="font-size:22px;opacity:.45">📷</span><span class="lib-ph-t">${esc(e.title)}</span></div>`;
+  const revChip=e.reviewerName?`<div class="lib-rev"><span class="rdot"></span>${esc(e.reviewerName)}</div>`:'';
+  const epBtn=e.epUrl
+    ? `<a class="lib-ep-btn" href="${esc(e.epUrl)}" target="_blank" rel="noopener">후기 보러가기 ↗</a>`
+    : `<span class="lib-ep-btn pending">링크 미등록</span>`;
+  const adminRow=isAdmin()?`<div style="display:flex;gap:4px;margin-top:7px;padding-top:7px;border-top:1px solid var(--line);">
+    <button class="btn sm ghost" style="flex:1;font-size:10px;padding:4px 6px;" onclick="openAddLibraryModal('${esc(e.id)}')">✏ 수정</button>
+    <button class="btn sm danger" style="font-size:10px;padding:4px 8px;" onclick="deleteLibEntry('${esc(e.id)}')">🗑 삭제</button>
+  </div>`:'';
+  return `<div class="lib-card" id="lib-${esc(e.id)}">
+    <div class="lib-poster">${img}<span class="lib-ep-bdg">행사 · 후기</span></div>
+    <div class="lib-body">
+      <div class="lib-dt">${libMonthLabel(e.watchedMonth)}</div>
+      <div class="lib-ttl">${esc(e.title)}</div>
+      ${revChip}${epBtn}${adminRow}
+    </div></div>`;
+}
+
 function deleteLibEntry(id){
   const entry=library.find(e=>e.id===id);
-  openModal('영화 삭제',
-    `<p style="font-size:14px;line-height:1.7;color:var(--ink2)"><b style="color:var(--ink)">${esc(entry?.title||'이 영화')}</b>를<br>라이브러리에서 삭제할까요?</p>`,
+  const isEv=(entry?.kind||'movie')==='event';
+  openModal(isEv?'항목 삭제':'영화 삭제',
+    `<p style="font-size:14px;line-height:1.7;color:var(--ink2)"><b style="color:var(--ink)">${esc(entry?.title||(isEv?'이 항목':'이 영화'))}</b>를<br>라이브러리에서 삭제할까요?</p>`,
     async()=>{library=library.filter(e=>e.id!==id);await saveLibrary();renderLibrary();toast('삭제되었습니다');},'삭제','danger');
 }
 
@@ -4700,11 +4726,13 @@ async function refreshLibraryLiveData(){
   if(!library.length) return {updated:0, ratings:0, audiences:0};
   let changed=false, updated=0, ratings=0, audiences=0;
   try{
-    const items=library.map(e=>({
+    /* 행사·후기 항목은 TMDB·KOBIS 조회 대상이 아니다 */
+    const items=library.filter(e=>(e.kind||'movie')==='movie').map(e=>({
       id:e.id, tmdbId:e.tmdbId||null, kobisMovieCd:e.kobisMovieCd||null,
       kobisOpenDt:e.kobisOpenDt||null, title:e.title||'', year:e.year||'',
       audienceCount:e.audienceCount||0
     }));
+    if(!items.length) return {updated:0, ratings:0, audiences:0};
     const {results=[]}=await proxyJson('movie-info',{items});
     results.forEach(r=>{
       const e=library.find(x=>x.id===r.id); if(!e) return;
@@ -4741,67 +4769,150 @@ function openAddLibraryModal(editId=null){
   const monthOpts2=Array.from({length:12},(_,i)=>i+1)
     .map(m=>`<option value="${String(m).padStart(2,'0')}" ${String(m).padStart(2,'0')===defM?'selected':''}>${m}월</option>`).join('');
   const prevImgSrc=esc(editEntry?.posterUrl||'');
+  /* 예전에 넣은 항목에는 kind 가 없다 — 그런 건 영화로 본다 */
+  const kind0=editEntry?.kind||'movie';
   const body=`
-  <div id="lbSearchSec" ${editEntry?'style="display:none"':''}>
-    <div class="f" style="margin-bottom:8px"><label>영화 제목 검색 (TMDB 자동 연동)</label>
-      <div style="display:flex;gap:6px;margin-top:5px">
-        <input type="text" id="lbQ" placeholder="" style="flex:1">
-        <button class="btn sm primary" id="lbSBtn" type="button">검색</button>
+  <div class="f" style="margin-bottom:10px"><label>종류</label>
+    <div style="display:flex;gap:6px;margin-top:5px">
+      <button type="button" class="btn sm lb-kind" data-kind="movie">🎬 영화</button>
+      <button type="button" class="btn sm lb-kind" data-kind="event">📷 행사 · 후기</button>
+    </div>
+    <div style="font-size:10.5px;color:var(--ink3);margin-top:5px;line-height:1.5">행사 · 후기는 제목과 사진만 넣으면 됩니다. 평점 · 관객수는 영화에만 붙어요.</div>
+  </div>
+  <div id="lbMovieSec">
+    <div id="lbSearchSec" ${editEntry?'style="display:none"':''}>
+      <div class="f" style="margin-bottom:8px"><label>영화 제목 검색 (TMDB 자동 연동)</label>
+        <div style="display:flex;gap:6px;margin-top:5px">
+          <input type="text" id="lbQ" placeholder="" style="flex:1">
+          <button class="btn sm primary" id="lbSBtn" type="button">검색</button>
+        </div>
+      </div>
+      <div class="tmdb-results" id="lbResults" style="display:none"></div>
+    </div>
+    <div class="lib-prev" id="lbPrev" ${editEntry?'':'style="display:none"'}>
+      <img id="lbPrevImg" src="${prevImgSrc}" alt="" style="width:42px;height:63px;object-fit:cover;border-radius:3px;background:var(--paper2);flex-shrink:0">
+      <div style="flex:1;min-width:0">
+        <div style="font-family:'Noto Serif KR',serif;font-size:13px;font-weight:700;margin-bottom:3px;line-height:1.3" id="lbPrevTtl">${esc(editEntry?.title||'')}</div>
+        <div style="font-size:10.5px;color:var(--ink3);font-family:'Montserrat',sans-serif" id="lbPrevMeta">${esc(editEntry?.originalTitle||'')} ${esc(editEntry?.year||'')}</div>
+        <div style="font-size:10.5px;color:var(--mustard);font-weight:600;font-family:'Montserrat',sans-serif" id="lbPrevRating">${editEntry?.rating?'★ '+Number(editEntry.rating).toFixed(1)+' (TMDB)':''}</div>
+        ${editEntry?'<button class="btn sm ghost" id="lbReSearch" style="margin-top:5px;font-size:11px;padding:4px 8px">다른 영화로 변경</button>':''}
       </div>
     </div>
-    <div class="tmdb-results" id="lbResults" style="display:none"></div>
   </div>
-  <div class="lib-prev" id="lbPrev" ${editEntry?'':'style="display:none"'}>
-    <img id="lbPrevImg" src="${prevImgSrc}" alt="" style="width:42px;height:63px;object-fit:cover;border-radius:3px;background:var(--paper2);flex-shrink:0">
-    <div style="flex:1;min-width:0">
-      <div style="font-family:'Noto Serif KR',serif;font-size:13px;font-weight:700;margin-bottom:3px;line-height:1.3" id="lbPrevTtl">${esc(editEntry?.title||'')}</div>
-      <div style="font-size:10.5px;color:var(--ink3);font-family:'Montserrat',sans-serif" id="lbPrevMeta">${esc(editEntry?.originalTitle||'')} ${esc(editEntry?.year||'')}</div>
-      <div style="font-size:10.5px;color:var(--mustard);font-weight:600;font-family:'Montserrat',sans-serif" id="lbPrevRating">${editEntry?.rating?'★ '+Number(editEntry.rating).toFixed(1)+' (TMDB)':''}</div>
-      ${editEntry?'<button class="btn sm ghost" id="lbReSearch" style="margin-top:5px;font-size:11px;padding:4px 8px">다른 영화로 변경</button>':''}
+  <div id="lbEventSec" style="display:none">
+    <div class="f" style="margin-bottom:8px"><label>제목</label>
+      <input type="text" id="lbTitle" placeholder="예: 2026 송년회" value="${kind0==='event'?esc(editEntry?.title||''):''}">
+    </div>
+    <div class="f" style="margin-bottom:8px"><label>대표 이미지 (선택)</label>
+      <input type="file" id="lbImgFile" accept="image/*" style="width:100%;padding:8px;border:1px solid var(--line);border-radius:3px;">
+      <div id="lbImgPrev" style="margin-top:8px;${kind0==='event'&&editEntry?.posterUrl?'':'display:none'}">
+        <img id="lbImgPrevImg" class="zoomable" src="${kind0==='event'?prevImgSrc:''}" alt="" style="width:84px;height:126px;object-fit:cover;border-radius:3px;border:1px solid var(--line2);background:var(--paper2);display:block">
+        <div style="font-size:10.5px;color:var(--ink3);margin-top:3px">이미지를 누르면 크게 볼 수 있습니다. 비워두면 제목만 있는 카드가 됩니다.</div>
+      </div>
     </div>
   </div>
   <div class="addrow" style="margin-bottom:8px">
-    <div class="f"><label>관람 월</label><div style="display:flex;gap:6px"><select id="lbYear" style="flex:1">${yearOpts}</select><select id="lbMonthNum" style="flex:1">${monthOpts2}</select></div></div>
-    <div class="f"><label>관객수 <span style="font-size:10px;color:var(--ink3);font-weight:400">(KOBIS 누적 기준)</span></label>
+    <div class="f"><label id="lbMonthLbl">관람 월</label><div style="display:flex;gap:6px"><select id="lbYear" style="flex:1">${yearOpts}</select><select id="lbMonthNum" style="flex:1">${monthOpts2}</select></div></div>
+    <div class="f" id="lbAudF"><label>관객수 <span style="font-size:10px;color:var(--ink3);font-weight:400">(KOBIS 누적 기준)</span></label>
       <input type="text" id="lbAud" placeholder="예: 1,204,398" value="${editEntry?.audienceCount!=null?Number(editEntry.audienceCount).toLocaleString('ko-KR'):''}"></div>
   </div>
   <div class="addrow" style="margin-bottom:${editEntry?'8px':'0'}">
-    <div class="f"><label>후기 담당자</label><input type="text" id="lbRev" placeholder="이름" value="${esc(editEntry?.reviewerName||'')}"></div>
+    <div class="f"><label id="lbRevLbl">후기 담당자</label><input type="text" id="lbRev" placeholder="이름" value="${esc(editEntry?.reviewerName||'')}"></div>
     <div class="f" style="flex:2"><label>EP 후기 링크</label><input type="url" id="lbEp" placeholder="EP URL" value="${esc(editEntry?.epUrl||'')}"></div>
   </div>
   ${editEntry?'<div style="text-align:right;margin-top:4px"><button class="btn sm danger" id="lbDelBtn" type="button">🗑 삭제</button></div>':''}`;
 
   let picked=editEntry?{title:editEntry.title,originalTitle:editEntry.originalTitle,year:editEntry.year,posterUrl:editEntry.posterUrl,rating:editEntry.rating,tmdbId:editEntry.tmdbId||null}:null;
   let kobisInfo=editEntry?{movieCd:editEntry.kobisMovieCd||null,openDt:editEntry.kobisOpenDt||null}:null;
+  let kind=kind0;                                  /* movie | event */
+  let eventImg=kind0==='event'?(editEntry?.posterUrl||''):'';
 
-  openModal(editEntry?'영화 수정':'영화 등록', body, async()=>{
-    if(!picked){toast('TMDB에서 영화를 먼저 선택해주세요');return false;}
-    const audStr=(document.getElementById('lbAud').value||'').replace(/[,\s]/g,'');
-    const aud=audStr?Number(audStr):null;
-    const entry={
+  const titleOf=()=>kind==='event'
+    ? (editEntry?'행사 · 후기 수정':'행사 · 후기 등록')
+    : (editEntry?'영화 수정':'영화 등록');
+
+  openModal(titleOf(), body, async()=>{
+    const month=document.getElementById('lbYear').value+'-'+document.getElementById('lbMonthNum').value;
+    const common={
       id:editEntry?.id||uid(),
-      title:picked.title||'',
-      originalTitle:picked.originalTitle||'',
-      year:picked.year||'',
-      watchedMonth:document.getElementById('lbYear').value+'-'+document.getElementById('lbMonthNum').value,
-      posterUrl:picked.posterUrl||'',
-      tmdbId:picked.tmdbId||null,
-      kobisMovieCd:kobisInfo?.movieCd||editEntry?.kobisMovieCd||null,
-      kobisOpenDt:kobisInfo?.openDt||editEntry?.kobisOpenDt||null,
-      rating:picked.rating??null,
-      audienceCount:aud,
+      watchedMonth:month,
       reviewerName:document.getElementById('lbRev').value.trim(),
       epUrl:document.getElementById('lbEp').value.trim(),
       addedAt:editEntry?.addedAt||new Date().toISOString().slice(0,10)
     };
+    let entry;
+    if(kind==='event'){
+      /* 영화가 아닌 항목 — 제목과 사진만 받는다. 평점·관객수는 붙이지 않는다. */
+      const t=(document.getElementById('lbTitle').value||'').trim();
+      if(!t){toast('제목을 입력해주세요');return false;}
+      entry={...common, kind:'event', title:t, posterUrl:eventImg||''};
+    }else{
+      if(!picked){toast('TMDB에서 영화를 먼저 선택해주세요');return false;}
+      const audStr=(document.getElementById('lbAud').value||'').replace(/[,\s]/g,'');
+      const aud=audStr?Number(audStr):null;
+      entry={...common,
+        kind:'movie',
+        title:picked.title||'',
+        originalTitle:picked.originalTitle||'',
+        year:picked.year||'',
+        posterUrl:picked.posterUrl||'',
+        tmdbId:picked.tmdbId||null,
+        kobisMovieCd:kobisInfo?.movieCd||editEntry?.kobisMovieCd||null,
+        kobisOpenDt:kobisInfo?.openDt||editEntry?.kobisOpenDt||null,
+        rating:picked.rating??null,
+        audienceCount:aud
+      };
+    }
     if(editEntry){library=library.map(e=>e.id===editId?entry:e);}
     else{library.unshift(entry);}
     await saveLibrary();renderLibrary();
-    toast(editEntry?'수정되었습니다':'영화가 등록되었습니다');
+    toast(editEntry?'수정되었습니다':(kind==='event'?'등록되었습니다':'영화가 등록되었습니다'));
   }, editEntry?'저장':'등록');
 
   setTimeout(()=>{
+    /* ── 종류 전환 (영화 / 행사·후기) ── */
+    const movieSec=document.getElementById('lbMovieSec');
+    const eventSec=document.getElementById('lbEventSec');
+    const audF=document.getElementById('lbAudF');
+    const h3=document.querySelector('#modalBox h3');
+    const paintKind=()=>{
+      document.querySelectorAll('.lb-kind').forEach(b=>{
+        const on=b.dataset.kind===kind;
+        b.classList.toggle('primary',on);
+        b.classList.toggle('ghost',!on);
+      });
+      const ev=kind==='event';
+      if(movieSec) movieSec.style.display=ev?'none':'';
+      if(eventSec) eventSec.style.display=ev?'':'none';
+      if(audF) audF.style.display=ev?'none':'';
+      const ml=document.getElementById('lbMonthLbl');
+      if(ml) ml.textContent=ev?'진행 월':'관람 월';
+      const rl=document.getElementById('lbRevLbl');
+      if(rl) rl.textContent=ev?'작성자':'후기 담당자';
+      if(h3) h3.textContent=titleOf();
+    };
+    document.querySelectorAll('.lb-kind').forEach(b=>{
+      b.onclick=()=>{ kind=b.dataset.kind; paintKind(); };
+    });
+    paintKind();
+
+    /* 행사 대표 이미지 — 올린 사진을 줄여서 담는다(라이브러리는 한 덩어리로 불러오므로 작게) */
+    const imgFile=document.getElementById('lbImgFile');
+    const imgPrev=document.getElementById('lbImgPrev');
+    const imgPrevImg=document.getElementById('lbImgPrevImg');
+    if(imgPrevImg) imgPrevImg.onclick=()=>{ if(imgPrevImg.src) openImageViewer(imgPrevImg.src, document.getElementById('lbTitle')?.value||'대표 이미지'); };
+    if(imgFile) imgFile.onchange=async()=>{
+      const f=imgFile.files[0]; if(!f) return;
+      toast('이미지 줄이는 중…');
+      const raw=await new Promise(res=>{const fr=new FileReader();fr.onload=ev=>res(ev.target.result);fr.readAsDataURL(f);});
+      eventImg=await compressImage(raw,720,0.7);
+      if(imgPrevImg) imgPrevImg.src=eventImg;
+      if(imgPrev) imgPrev.style.display='';
+      toast('이미지가 준비됐습니다 ✓');
+    };
+
     const qEl=document.getElementById('lbQ');
+
     const sBtn=document.getElementById('lbSBtn');
     const res=document.getElementById('lbResults');
     const prev=document.getElementById('lbPrev');
