@@ -771,7 +771,7 @@ function authSignOut(){
 
 /* ── 알림 (회원 응답 → 관리자) ── */
 const NOTIF_PATH='cinesys/cns-notif';
-let notifList=[], notifWatching=false, slackWebhook='';
+let notifList=[], notifWatching=false;
 
 function notifSeenTs(){ return Number(localStorage.getItem('cns-notif-seen')||0); }
 function notifUnreadCount(){ const seen=notifSeenTs(); return notifList.filter(n=>(n.ts||0)>seen).length; }
@@ -831,16 +831,19 @@ async function proxyJson(fn, payload){
   return data;
 }
 const slackProxyFetch=payload=>proxyFetch('slack-notify',payload);
+/* 알림은 넷리파이 중계 함수로만 나간다.
+   예전에는 앱에 웹훅 주소를 저장해 두고 중계 함수가 죽으면 그쪽으로 넘어갔는데,
+   그 주소가 공개로 읽히는 저장소에 담겨 누구나 총무 슬랙으로 글을 보낼 수 있었다.
+   서버 환경변수에 같은 주소가 이미 있어 중복이기도 해서 길을 하나로 줄였다.
+   여기서 실패해도 서버의 notify-sweep 이 몇 분 안에 대신 보낸다. */
 async function slackPost(text){
   const res=await slackProxyFetch({text});
   if(res&&res.ok) return;
-  if(res&&res.status!==404&&res.status!==401&&res.status!==503){
-    let msg=''; try{ msg=(await res.json()).error; }catch(e){}
-    throw new Error(msg||`전송 실패 (${res.status})`);
-  }
-  // 중계 함수가 없거나(404) 웹훅 미설정(503) → 앱에 저장된 웹훅으로
-  if(!slackWebhook) throw new Error('슬랙이 연동되지 않았습니다');
-  await fetch(slackWebhook,{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain'},body:JSON.stringify({text})});
+  if(!res) throw new Error('슬랙 중계 함수에 연결할 수 없습니다 — 네트워크를 확인해주세요');
+  if(res.status===404||res.status===401) throw new Error('슬랙 중계 함수를 찾을 수 없습니다 (배포 상태를 확인해주세요)');
+  if(res.status===503) throw new Error('서버에 슬랙 웹훅이 설정돼 있지 않습니다 (넷리파이 환경변수를 확인해주세요)');
+  let msg=''; try{ msg=(await res.json()).error; }catch(e){}
+  throw new Error(msg||`전송 실패 (${res.status})`);
 }
 /* 개인 DM 발송 — 중계 함수 + 봇 토큰이 있어야 하며, 웹훅으로는 대체할 수 없다
    list: [{email, name, text}] → {sent, results:[{email, ok, error}]} */
@@ -942,38 +945,14 @@ function openNotifPanel(){
     `${finSummary}
      <div style="font-size:10px;font-weight:700;color:var(--ink3);letter-spacing:.8px;text-transform:uppercase;margin-bottom:6px;">회원 응답</div>
      <div style="max-height:280px;overflow-y:auto;margin-bottom:6px;">${rows}</div>
-     <button class="btn sm ghost" onclick="openSlackSettings()" style="font-size:11.5px;">⚙ 슬랙 알림 연동${slackWebhook?' (연동됨 ✓)':''}</button>`,
+     <button class="btn sm ghost" onclick="slackTestSend()" style="font-size:11.5px;">📨 슬랙 테스트 알림</button>`,
     ()=>{}, '확인');
   if(notifList[0]&&notifList[0].ts) localStorage.setItem('cns-notif-seen', String(notifList[0].ts));
   updateNotifBadge();
 }
-function openSlackSettings(){
-  openModal('슬랙 알림 연동',
-    `<p style="font-size:13px;color:var(--ink2);line-height:1.7;margin-bottom:12px;">
-       슬랙 <b>Incoming Webhook URL</b>을 등록하면 회원이 참석 정보를 저장할 때마다 슬랙 채널로 알림이 갑니다.<br>
-       <a href="https://api.slack.com/messaging/webhooks" target="_blank" rel="noopener noreferrer" style="color:var(--sepia);">웹훅 만들기 가이드 →</a></p>
-     <div class="field"><label>Webhook URL</label><input id="slackUrl" type="text" placeholder="https://hooks.slack.com/services/..." value="${esc(slackWebhook||'')}"></div>
-     <p style="font-size:11px;color:var(--ink3);margin-top:8px;">비워두고 저장하면 이 URL을 쓰지 않습니다. (사이트 내 🔔 알림은 계속 작동)<br>
-       서버에 <b>슬랙 중계 함수</b>가 설정돼 있으면 그쪽이 먼저 쓰이므로, 이 칸은 비워두는 것이 안전합니다.</p>
-     <button class="btn sm ghost" style="margin-top:8px;" onclick="slackTestSend()">📨 테스트 알림 보내기</button>`,
-    async()=>{
-      const url=document.getElementById('slackUrl').value.trim();
-      if(url && !url.startsWith('https://hooks.slack.com/')){toast('올바른 슬랙 웹훅 URL이 아닙니다');return false;}
-      slackWebhook=url; await sSet(KEY_SLACK,url);
-      toast(url?'슬랙 연동이 저장되었습니다 ✓':'슬랙 알림이 해제되었습니다');
-    },'저장','primary');
-}
 function slackTestSend(){
-  const msg='🎬 [씨네시스] 슬랙 알림 연동 테스트 메시지입니다 ✓';
-  const url=document.getElementById('slackUrl')?.value.trim();
-  if(url){ // 입력창에 적은 URL을 그대로 시험 (저장 전에도 확인 가능)
-    fetch(url,{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain'},body:JSON.stringify({text:msg})})
-      .then(()=>toast('테스트 알림을 보냈습니다 — 슬랙 채널을 확인해주세요'))
-      .catch(()=>toast('전송 실패 — URL을 다시 확인해주세요'));
-    return;
-  }
-  slackPost(msg) // URL이 비어 있으면 서버 중계 함수로 시험
-    .then(()=>toast('테스트 알림을 보냈습니다 — 슬랙 채널을 확인해주세요'))
+  slackPost('🎬 [씨네시스] 슬랙 알림 테스트 메시지입니다 ✓')
+    .then(()=>toast('테스트 알림을 보냈습니다 — 슬랙을 확인해주세요'))
     .catch(e=>toast(`전송 실패 — ${e&&e.message?e.message:'연동을 확인해주세요'}`));
 }
 
@@ -1051,7 +1030,6 @@ function compressImage(dataUrl, MAX=1024, Q=0.72){
 }
 const KEY_MEMBERS='cns-members', KEY_INDEX='cns-month-index', KEY_VER='cns-schema-version';
 const KEY_LIBRARY='cns-library';
-const KEY_SLACK='cns-slack-webhook';
 const KEY_MEMBER_MIGR='cns-member-migr-ver';
 const MEMBER_MIGR_VER=1;
 const mKey = id => 'cns-month-'+id;
@@ -1276,7 +1254,6 @@ async function init(){
     if(mo){ mo.finance = migrateFinance(mo.finance); if(mo.confirmed===undefined) mo.confirmed=false; if(!mo.prevMonthExclusions) mo.prevMonthExclusions=[]; if(!mo.revealed) mo.revealed={}; if(mo.movies) mo.movies.forEach(mv=>{if(!mv.times) mv.times=mv.time?[mv.time]:[]; }); if(mo.records) Object.values(mo.records).forEach(r=>{if(r.movieTime===undefined) r.movieTime=null;}); fixCombinedTimes(mo); monthCache[id]=mo; }
   }
   library = await sGet(KEY_LIBRARY, []);
-  slackWebhook = await sGet(KEY_SLACK, '') || '';
   curId = monthIndex[0];
   cur = monthCache[curId];
   baselineMonth = cur ? JSON.stringify(cur) : null; // 저장 병합의 기준점
