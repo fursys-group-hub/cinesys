@@ -1397,10 +1397,11 @@ async function saveMembers(){
      이때 떼어내고 저장하면 계좌번호가 어디에도 남지 않고 사라진다 — 그대로 저장한다.
      분리가 끝나고 관리자가 로그인한 상태에서만 공개/비공개로 갈라 저장한다. */
   if(!privateLoaded) return await sSet(KEY_MEMBERS, members);
+  /* 잠긴 쪽에 먼저 넣고, 성공한 뒤에 공개 목록에서 뗀다.
+     순서를 반대로 하면 두 번째 저장이 실패했을 때 값이 어디에도 안 남는다. */
+  if(!await saveMemberPrivate()) return false;
   const pub=members.map(m=>{ const c={...m}; PRIVATE_FIELDS.forEach(f=>delete c[f]); return c; });
-  const ok=await sSet(KEY_MEMBERS, pub);
-  await saveMemberPrivate();
-  return ok;
+  return await sSet(KEY_MEMBERS, pub);
 }
 
 /* ── 민감칸(은행·계좌·휴대폰) 분리 보관 ────────────────────────────
@@ -1434,7 +1435,13 @@ async function loadMemberPrivate(){
   let priv={};
   try{ priv=(await sGet(KEY_MEMBER_PRIVATE,{}))||{}; }
   catch(e){ console.warn('민감칸 불러오기 실패',e); return false; }
-  members.forEach(m=>{ const p=priv[m.id]||{}; PRIVATE_FIELDS.forEach(f=>{ m[f]=p[f]||''; }); });
+  members.forEach(m=>{
+    const p=priv[m.id];
+    /* 아직 분리하지 않은 사람은 값이 공개 목록 쪽에 있다.
+       여기서 빈 값으로 덮으면 화면에서 계좌가 사라지고, 그대로 저장하면 영영 없어진다. */
+    if(!p) return;
+    PRIVATE_FIELDS.forEach(f=>{ m[f]=p[f]||''; });
+  });
   privateLoaded=true;
   return true;
 }
