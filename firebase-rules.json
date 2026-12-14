@@ -1,0 +1,10 @@
+{
+  "rules": {
+    "cinesys": {
+      "$key": {
+        ".read": "($key != 'cns-member-private' && $key != 'cns-slack-webhook') || (auth != null && (auth.token.email == 'tpfuddl48@fursys.com' || auth.token.email == 'CHAIR_EMAIL@fursys.com'))",
+        ".write": "($key != 'cns-member-private' && $key != 'cns-slack-webhook') || (auth != null && (auth.token.email == 'tpfuddl48@fursys.com' || auth.token.email == 'CHAIR_EMAIL@fursys.com'))"
+      }
+    }
+  }
+}

@@ -621,6 +621,7 @@
     <div class="panel">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:8px;">
         <h2 style="margin-bottom:0;"><span class="ic">👥</span> 멤버 관리 <span id="memberCount" style="font-size:14px;font-weight:500;color:var(--ink3);"></span></h2>
+        <div id="adminAuthBox" style="margin-top:6px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;"></div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
           <a class="btn sm" href="https://docs.google.com/spreadsheets/d/1xC0NAY0aS0f0t7tudYrBLTGyvYVw97I1/edit?usp=sharing&ouid=110127551154170191718&rtpof=true&sd=true" target="_blank" rel="noopener noreferrer">📋 통합사우회 동호회리스트</a>
           <button class="btn sm primary" id="addMemberBtn">＋ 멤버 추가</button>
@@ -1062,19 +1063,19 @@ function seedMembers(){
   const data = [
     {name:'전용하', company:'일룸홀딩스', team:'팩토리인텐리전스팀', joinDate:'2022-03-01', role:'회원'},
     {name:'강지은', company:'퍼시스', team:'브랜드역량강화팀', joinDate:'2022-03-01', otherClubs:'오르밍', role:'회원'},
-    {name:'정준용', company:'퍼시스', team:'포트폴리오구축개발팀', joinDate:'2022-03-01', bank:'신한', account:'110-326-955955', role:'회원'},
+    {name:'정준용', company:'퍼시스', team:'포트폴리오구축개발팀', joinDate:'2022-03-01', role:'회원'},
     {name:'박진원', company:'일룸', team:'데스커디자인팀', joinDate:'2023-05-01', role:'회원'},
-    {name:'박세연', company:'시디즈', team:'AMERICA 사업개발팀', joinDate:'2023-05-15', bank:'신한', account:'110-446-619418', role:'회원'},
+    {name:'박세연', company:'시디즈', team:'AMERICA 사업개발팀', joinDate:'2023-05-15', role:'회원'},
     {name:'정수현', company:'퍼시스', team:'포트폴리오구축개발팀', joinDate:'2023-07-24', role:'회장'},
     {name:'최세령', company:'퍼시스', team:'디지털플랫폼팀', joinDate:'2023-07-24', otherClubs:'일룸도블룸', role:'총무'},
     {name:'박수연', company:'일룸홀딩스', team:'프레임워크운영팀', joinDate:'2024-03-21', otherClubs:'브루시스', role:'회원'},
-    {name:'정주영', company:'퍼시스', team:'퍼시스SCM팀', joinDate:'2024-07-02', otherClubs:'풋시스', bank:'새마을금고', account:'9003271233348', role:'회원'},
+    {name:'정주영', company:'퍼시스', team:'퍼시스SCM팀', joinDate:'2024-07-02', otherClubs:'풋시스', role:'회원'},
     {name:'구본국', company:'퍼시스', team:'제품응용개발팀', joinDate:'2024-11-06', role:'회원'},
     {name:'최시원', company:'시디즈', team:'알로소 브랜드경험디자인팀', joinDate:'2025-02-27', role:'회원'},
     {name:'이성근', company:'퍼시스', team:'포트폴리오구축개발팀', joinDate:'2025-04-30', role:'회원'},
     {name:'김수진', company:'일룸홀딩스', team:'BX팀', joinDate:'2025-05-28', role:'회원'},
     {name:'최민규', company:'퍼시스', team:'제품응용개발팀', joinDate:'2025-05-29', role:'회원'},
-    {name:'김아름', company:'일룸홀딩스', team:'SCM솔루션기획', joinDate:'2025-12-23', bank:'신한', account:'110-437-964936', role:'회원'},
+    {name:'김아름', company:'일룸홀딩스', team:'SCM솔루션기획', joinDate:'2025-12-23', role:'회원'},
   ];
   return data.map(d=>Object.assign({id:uid(),bank:'',account:'',leaveDate:'',otherClubs:''}, d));
 }
@@ -1228,6 +1229,9 @@ async function init(){
   const ver = await sGet(KEY_VER, 0);
   members = await sGet(KEY_MEMBERS, null);
   monthIndex = await sGet(KEY_INDEX, null);
+  /* 이미 관리자로 로그인된 채 새로고침했으면 민감칸을 바로 합친다.
+     인증 상태 감시는 회원 목록보다 먼저 돌 수 있어서 여기서 한 번 더 부른다. */
+  if(members&&members.length&&isAdminAuthed()) await loadMemberPrivate();
 
   // 멤버가 아예 없을 때만 시드 (ver 비교로 리셋하면 기존 ID가 바뀌어 참석 데이터 소실)
   if(!members || !members.length){
@@ -1377,7 +1381,147 @@ async function saveMonth(){
     return false;
   }
 }
-async function saveMembers(){ await sSet(KEY_MEMBERS, members); }
+async function saveMembers(){
+  /* privateLoaded 가 아니면 민감칸의 정본이 아직 공개 목록 쪽에 있다는 뜻이다.
+     이때 떼어내고 저장하면 계좌번호가 어디에도 남지 않고 사라진다 — 그대로 저장한다.
+     분리가 끝나고 관리자가 로그인한 상태에서만 공개/비공개로 갈라 저장한다. */
+  if(!privateLoaded) return await sSet(KEY_MEMBERS, members);
+  const pub=members.map(m=>{ const c={...m}; PRIVATE_FIELDS.forEach(f=>delete c[f]); return c; });
+  const ok=await sSet(KEY_MEMBERS, pub);
+  await saveMemberPrivate();
+  return ok;
+}
+
+/* ── 민감칸(은행·계좌·휴대폰) 분리 보관 ────────────────────────────
+   이 값들은 공개 목록(cns-members)이 아니라 cns-member-private 에 따로 담고,
+   파이어베이스 규칙으로 관리자만 읽게 잠근다.
+   화면을 가리는 게 아니라 저장소가 안 내주는 것이라, 주소를 직접 쳐도 안 나온다.
+   화면 코드는 m.account 처럼 그대로 쓰므로 불러올 때 합치고 저장할 때 떼어낸다.
+   이메일은 회원 식별(이름 선택 → 본인 확인)과 슬랙 발송에 쓰여서 공개 쪽에 남긴다. */
+const KEY_MEMBER_PRIVATE='cns-member-private';
+const PRIVATE_FIELDS=['bank','account','phone'];
+let privateLoaded=false;
+
+/* 관리자가 파이어베이스 로그인을 했는지. 회원 이름 선택과는 다른 절차다. */
+function isAdminAuthed(){
+  try{ return !!firebase.auth().currentUser; }catch(e){ return false; }
+}
+function adminEmail(){
+  try{ return (firebase.auth().currentUser||{}).email||''; }catch(e){ return ''; }
+}
+/* 민감칸을 볼 수 있나.
+   관리자 로그인이 아직 불가능한 상태(FIREBASE_API_KEY 미설정)라면 잠그지 않는다 —
+   가려봐야 저장소는 그대로 열려 있어 유출은 안 막히고, 총무 송금 업무만 막힌다.
+   키가 들어와 로그인이 가능해지는 순간부터 자동으로 잠긴다. */
+function canSeePrivate(){ return !authReady() || isAdminAuthed(); }
+function authReady(){
+  return !!((window.CINESYS_CONFIG||{}).FIREBASE_API_KEY);
+}
+
+async function loadMemberPrivate(){
+  if(!isAdminAuthed()||!members.length){ privateLoaded=false; return false; }
+  let priv={};
+  try{ priv=(await sGet(KEY_MEMBER_PRIVATE,{}))||{}; }
+  catch(e){ console.warn('민감칸 불러오기 실패',e); return false; }
+  members.forEach(m=>{ const p=priv[m.id]||{}; PRIVATE_FIELDS.forEach(f=>{ m[f]=p[f]||''; }); });
+  privateLoaded=true;
+  return true;
+}
+
+/* 로그아웃하면 브라우저 메모리에서도 지운다 */
+function clearMemberPrivate(){
+  members.forEach(m=>PRIVATE_FIELDS.forEach(f=>{ delete m[f]; }));
+  privateLoaded=false;
+}
+
+async function saveMemberPrivate(){
+  if(!isAdminAuthed()) return false;
+  const priv=(await sGet(KEY_MEMBER_PRIVATE,{}))||{};
+  members.forEach(m=>{
+    const one={};
+    PRIVATE_FIELDS.forEach(f=>{ if(m[f]) one[f]=m[f]; });
+    if(Object.keys(one).length) priv[m.id]=one; else delete priv[m.id];
+  });
+  return await sSet(KEY_MEMBER_PRIVATE, priv);
+}
+
+/* ── 관리자 로그인 ── */
+async function adminLogin(){
+  if(!authReady()){ toast('로그인 설정(FIREBASE_API_KEY)이 아직 없습니다'); return; }
+  openModal('관리자 로그인',
+    `<p style="font-size:12.5px;color:var(--ink2);line-height:1.7;margin-bottom:12px">
+       계좌번호 · 휴대폰 번호를 보려면 로그인이 필요합니다.<br>
+       <span style="color:var(--ink3)">동호회 이름 선택과는 다른, 관리자 전용 계정입니다.</span></p>
+     <div class="field"><label>이메일</label><input id="alEmail" type="email" autocomplete="username" placeholder="example@fursys.com"></div>
+     <div class="field"><label>비밀번호</label><input id="alPw" type="password" autocomplete="current-password"></div>
+     <div id="alErr" style="font-size:12px;color:var(--burgundy);min-height:16px;line-height:1.5"></div>`,
+    async()=>{
+      const err=document.getElementById('alErr');
+      const em=(document.getElementById('alEmail').value||'').trim();
+      const pw=document.getElementById('alPw').value||'';
+      if(!em||!pw){ err.textContent='이메일과 비밀번호를 입력해주세요'; return false; }
+      try{ await firebase.auth().signInWithEmailAndPassword(em,pw); }
+      catch(e){
+        const msg={'auth/invalid-credential':'이메일 또는 비밀번호가 맞지 않습니다',
+                   'auth/user-not-found':'등록되지 않은 계정입니다',
+                   'auth/wrong-password':'비밀번호가 맞지 않습니다',
+                   'auth/too-many-requests':'시도가 많아 잠시 막혔습니다. 조금 뒤에 다시 해주세요',
+                   'auth/invalid-api-key':'로그인 설정이 잘못됐습니다 (API 키 확인 필요)'}[e.code];
+        err.textContent=msg||('로그인 실패 — '+(e.code||e.message));
+        return false;
+      }
+      await loadMemberPrivate();
+      renderMembers(); renderFinance();
+      toast('관리자로 로그인했습니다 ✓');
+    },'로그인','primary');
+  setTimeout(()=>{ const el=document.getElementById('alEmail'); if(el) el.focus(); },50);
+}
+
+async function adminLogout(){
+  try{ await firebase.auth().signOut(); }catch(e){}
+  clearMemberPrivate();
+  renderMembers(); renderFinance();
+  toast('관리자 로그아웃했습니다');
+}
+
+/* ── 1회성 이전 ──
+   지금 공개 목록에 들어 있는 은행·계좌·휴대폰을 잠긴 쪽으로 옮기고 공개 쪽에서 지운다. */
+async function migrateMemberPrivate(){
+  if(!isAdminAuthed()){ toast('관리자 로그인이 필요합니다'); return; }
+  const raw=(await sGet(KEY_MEMBERS,[]))||[];
+  const found=raw.filter(m=>PRIVATE_FIELDS.some(f=>m[f]));
+  if(!found.length){ toast('옮길 것이 없습니다 — 이미 분리돼 있어요'); return; }
+  openModal('민감정보 분리',
+    `<p style="font-size:13.5px;line-height:1.8;color:var(--ink2)">
+       <b style="color:var(--ink)">${found.length}명</b>의 은행 · 계좌번호 · 휴대폰 번호를<br>
+       관리자만 열 수 있는 곳으로 옮깁니다.<br><br>
+       <span style="font-size:12.5px;color:var(--ink3)">회원 명단 · 이름 · 소속은 그대로 두고, 옮기는 값만 공개 목록에서 지웁니다.
+       앱에서 보이는 모습은 관리자에게는 똑같습니다.</span></p>`,
+    async()=>{
+      const priv=(await sGet(KEY_MEMBER_PRIVATE,{}))||{};
+      raw.forEach(m=>{
+        const one=priv[m.id]||{};
+        PRIVATE_FIELDS.forEach(f=>{ if(m[f]) one[f]=m[f]; });
+        if(Object.keys(one).length) priv[m.id]=one;
+      });
+      if(!await sSet(KEY_MEMBER_PRIVATE, priv)){ toast('저장 실패 — 중단했습니다'); return false; }
+      const pub=raw.map(m=>{ const c={...m}; PRIVATE_FIELDS.forEach(f=>delete c[f]); return c; });
+      if(!await sSet(KEY_MEMBERS, pub)){ toast('저장 실패 — 잠긴 쪽에는 들어갔으니 다시 시도해주세요'); return false; }
+      members=pub;
+      await loadMemberPrivate();
+      renderMembers();
+      toast(found.length+'명의 민감정보를 분리했습니다 ✓');
+    },'분리하기','primary');
+}
+
+/* 로그인 상태가 바뀌면 민감칸을 다시 불러오거나 지운다 */
+try{
+  firebase.auth().onAuthStateChanged(async u=>{
+    if(u) await loadMemberPrivate(); else clearMemberPrivate();
+    if(document.getElementById('membersTbl')&&members.length) renderMembers();
+  });
+}catch(e){ console.warn('인증 상태 감시 불가',e); }
+
 async function saveIndex(){ await sSet(KEY_INDEX, monthIndex); }
 
 function rec(id){ if(!cur.records[id]) cur.records[id]={attending:null,movieId:null,movieTime:null,seat:'',afterparty:false,ticketGiven:false}; if(cur.records[id].movieTime===undefined) cur.records[id].movieTime=null; return cur.records[id]; }
@@ -4301,7 +4445,28 @@ function renderReviewerBoard(){
 }
 
 /* ============== MEMBERS ============== */
+/* 관리자 로그인 전에는 값을 아예 받아오지 않는다 — 가린 게 아니라 없는 것이다 */
+function lockCell(v){
+  if(canSeePrivate()) return esc(v||'-');
+  return '<span style="color:var(--ink3);font-size:12px" title="관리자 로그인이 필요합니다">🔒</span>';
+}
+
+function renderAdminAuthBox(){
+  const box=document.getElementById('adminAuthBox');
+  if(!box) return;
+  if(!isAdmin()){ box.innerHTML=''; return; }
+  if(isAdminAuthed()){
+    box.innerHTML='<span style="font-size:11.5px;color:var(--ink3)">🔓 '+esc(adminEmail())+'</span>'+
+      ' <button class="btn sm ghost" style="font-size:11px;padding:3px 8px" onclick="adminLogout()">로그아웃</button>'+
+      ' <button class="btn sm ghost" style="font-size:11px;padding:3px 8px" onclick="migrateMemberPrivate()">민감정보 분리</button>';
+  } else {
+    box.innerHTML='<button class="btn sm primary" style="font-size:11px;padding:3px 10px" onclick="adminLogin()">🔑 관리자 로그인</button>'+
+      ' <span style="font-size:11.5px;color:var(--ink3)">계좌 · 휴대폰을 보려면 로그인하세요</span>';
+  }
+}
+
 function renderMembers(){
+  renderAdminAuthBox();
   const t=document.getElementById('membersTbl');
   const countEl=document.getElementById('memberCount');
   const active=activeMembers();
@@ -4315,9 +4480,10 @@ function renderMembers(){
     const emailDisplay=m.email
       ?`<div style="font-size:12px;color:var(--ink2)">${esc(m.email)}</div>`
       :`<div style="font-size:12px;color:var(--ink3);font-style:italic">이메일 미등록</div>`;
-    const phoneDisplay=m.phone
-      ?`<div style="font-size:12px;color:var(--ink2)">${esc(m.phone)}</div>`
-      :`<div style="font-size:12px;color:var(--ink3)">-</div>`;
+    const phoneDisplay=canSeePrivate()
+      ?(m.phone?`<div style="font-size:12px;color:var(--ink2)">${esc(m.phone)}</div>`
+               :`<div style="font-size:12px;color:var(--ink3)">-</div>`)
+      :`<div style="font-size:12px;color:var(--ink3)">🔒</div>`;
     const style=isInactive?'opacity:.45;':'';
     return `<tr data-id="${m.id}" style="${style}">
       <td class="name">${esc(m.name)}</td>
@@ -4325,8 +4491,8 @@ function renderMembers(){
       <td><span style="font-size:13px">${esc(aff)}</span></td>
       <td style="line-height:1.5">${emailDisplay}${phoneDisplay}</td>
       <td><span style="font-size:12.5px;color:var(--ink2)">${esc(m.joinDate||'-')}</span></td>
-      <td>${esc(m.bank||'-')}</td>
-      <td>${esc(m.account||'-')}</td>
+      <td>${lockCell(m.bank)}</td>
+      <td>${lockCell(m.account)}</td>
       <td style="white-space:nowrap">
         ${isInactive
           ?`<span style="font-size:12px;color:var(--ink3)">탈퇴 ${esc(m.leaveDate)}</span>`
@@ -4428,8 +4594,8 @@ function addMember(){
         joinDate:document.getElementById('em-join').value,
         leaveDate:document.getElementById('em-leave').value,
         otherClubs:document.getElementById('em-other').value.trim(),
-        bank:document.getElementById('em-b').value.trim(),
-        account:document.getElementById('em-a').value.trim()
+        bank:canSeePrivate()?document.getElementById('em-b').value.trim():'',
+        account:canSeePrivate()?document.getElementById('em-a').value.trim():''
       });
       saveMembers();renderMembers();renderActivity();renderFinance();
       toast(name+' 님 추가됨');
@@ -4447,7 +4613,7 @@ function editMember(id){
     `<div class="field"><label>이름</label><input id="em-n" type="text" value="${esc(m.name)}"></div>
      <div class="field"><label>로그인 이메일 <span style="font-size:11px;color:var(--sepia);font-weight:400">멤버 인증에 사용됩니다</span></label><input id="em-email" type="email" value="${esc(m.email||'')}" placeholder="example@fursys.com"></div>
      <div class="grid2">
-       <div class="field"><label>핸드폰</label><input id="em-phone" type="text" value="${esc(m.phone||'')}" placeholder="010-1234-5678"></div>
+       <div class="field"><label>핸드폰</label><input id="em-phone" type="text" value="${canSeePrivate()?esc(m.phone||''):''}" ${canSeePrivate()?'':'disabled'} placeholder="${canSeePrivate()?'010-1234-5678':'🔒 관리자 로그인 후'}"></div>
        <div class="field"><label>등급</label><select id="em-role">${roleOpts}</select></div>
      </div>
      <div class="grid2">
@@ -4460,8 +4626,8 @@ function editMember(id){
      </div>
      <div class="field"><label>타 동호회</label><input id="em-other" type="text" value="${esc(m.otherClubs||'')}" placeholder="예) 오르밍 (없으면 비워두세요)"></div>
      <div class="grid2">
-       <div class="field"><label>은행</label><input id="em-b" type="text" value="${esc(m.bank||'')}"></div>
-       <div class="field"><label>계좌번호</label><input id="em-a" type="text" value="${esc(m.account||'')}"></div>
+       <div class="field"><label>은행</label><input id="em-b" type="text" value="${canSeePrivate()?esc(m.bank||''):''}" ${canSeePrivate()?'':'disabled'} placeholder="${canSeePrivate()?'':'🔒 관리자 로그인 후'}"></div>
+       <div class="field"><label>계좌번호</label><input id="em-a" type="text" value="${canSeePrivate()?esc(m.account||''):''}" ${canSeePrivate()?'':'disabled'} placeholder="${canSeePrivate()?'':'🔒 관리자 로그인 후'}"></div>
      </div>`,
     ()=>{
       const nn=document.getElementById('em-n').value.trim();
@@ -4470,15 +4636,18 @@ function editMember(id){
       const coEtc=document.getElementById('em-co-etc').value.trim();
       m.name=nn;
       m.email=document.getElementById('em-email').value.trim().toLowerCase();
-      m.phone=document.getElementById('em-phone').value.trim();
+      /* 로그인 전에는 칸이 비어 있으므로 덮어쓰지 않는다 */
+      if(canSeePrivate()) m.phone=document.getElementById('em-phone').value.trim();
       m.role=document.getElementById('em-role').value||'회원';
       m.company=coSel==='기타'?(coEtc||'기타'):coSel;
       m.team=document.getElementById('em-team').value.trim();
       m.joinDate=document.getElementById('em-join').value;
       m.leaveDate=document.getElementById('em-leave').value;
       m.otherClubs=document.getElementById('em-other').value.trim();
-      m.bank=document.getElementById('em-b').value.trim();
-      m.account=document.getElementById('em-a').value.trim();
+      if(canSeePrivate()){
+        m.bank=document.getElementById('em-b').value.trim();
+        m.account=document.getElementById('em-a').value.trim();
+      }
       saveMembers();renderMembers();renderActivity();renderFinance();renderReview();toast('수정되었습니다');
     },'저장','primary');
 }

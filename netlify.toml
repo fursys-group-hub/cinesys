@@ -3,6 +3,8 @@
 
 [build]
   publish = "."
+  # 환경값으로 config.js 를 만든다 (관리자 로그인에 FIREBASE_API_KEY 가 필요)
+  command = "node scripts/make-config.js"
 
 [functions]
   directory = "netlify/functions"
