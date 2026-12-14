@@ -621,7 +621,6 @@
     <div class="panel">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:8px;">
         <h2 style="margin-bottom:0;"><span class="ic">👥</span> 멤버 관리 <span id="memberCount" style="font-size:14px;font-weight:500;color:var(--ink3);"></span></h2>
-        <div id="adminAuthBox" style="margin-top:6px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;"></div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
           <a class="btn sm" href="https://docs.google.com/spreadsheets/d/1xC0NAY0aS0f0t7tudYrBLTGyvYVw97I1/edit?usp=sharing&ouid=110127551154170191718&rtpof=true&sd=true" target="_blank" rel="noopener noreferrer">📋 통합사우회 동호회리스트</a>
           <button class="btn sm primary" id="addMemberBtn">＋ 멤버 추가</button>
@@ -654,7 +653,6 @@
 <!-- Firebase SDK -->
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-database-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
 <!-- 배포 시 서버 환경값으로 자동 생성되는 설정 파일 (키는 코드에 직접 적지 않음) -->
 <script src="config.js"></script>
 <script>
@@ -679,11 +677,10 @@ let currentUser = null;
 let membersReady = false;
 
 function isAdmin(){
-  /* 관리자 메뉴·버튼은 파이어베이스로 로그인한 사람에게만 보인다.
-     이름 선택은 '내가 누구인지'일 뿐 권한이 아니다.
-     단, 로그인이 아예 불가능한 환경(FIREBASE_API_KEY 미설정)에서는 예전처럼 역할로 판단한다 —
-     안 그러면 총무가 자기 화면에서 잠겨 아무것도 못 하게 된다. */
-  if(authReady()) return isAdminAuthed();
+  /* 멤버 명단에서 총무·회장으로 지정된 사람에게 관리자 화면을 보인다.
+     별도 로그인은 두지 않는다 — 계좌·전화를 앱에서 뺀 뒤로는 지킬 것이 없고,
+     파이어베이스 로그인은 사내 표준(허브 회사 계정)과도 맞지 않는다.
+     화면을 가르는 용도일 뿐 보안 장치가 아니다. */
   if(!currentUser) return false;
   if(currentUser.email && ADMIN_EMAILS.includes(currentUser.email)) return true;
   const me = memberById(currentUser.memberId);
@@ -723,11 +720,7 @@ function showMemberSelect(){
     `<p style="font-size:13.5px;line-height:1.8;margin-bottom:14px;color:var(--ink2);">
        목록에서 본인 이름을 선택하면 이후에도 자동으로 기억됩니다.
      </p>
-     <div class="msel-list" id="memberSelectList">${rows}</div>
-     <div style="margin-top:14px;padding-top:13px;border-top:1px solid var(--line);text-align:center;">
-       <span style="font-size:12px;color:var(--ink3);">총무 · 회장이신가요?</span>
-       <button class="btn sm ghost" style="font-size:12px;padding:4px 10px;margin-left:6px;" onclick="adminLogin()">🔑 관리자로 로그인</button>
-     </div>`,
+     <div class="msel-list" id="memberSelectList">${rows}</div>`,
     ()=>{
       if(!picked){ toast('이름을 선택해주세요'); return false; }
       const m = memberById(picked); if(!m){ toast('멤버를 찾을 수 없습니다'); return false; }
@@ -773,7 +766,6 @@ function authSignIn(){ showMemberSelect(); }
 function authSignOut(){
   localStorage.removeItem(KEY_MY_ID);
   currentUser = null;
-  try{ firebase.auth().signOut(); }catch(e){}
   reEvalAuth();
 }
 
@@ -1393,84 +1385,6 @@ async function saveMonth(){
   }
 }
 async function saveMembers(){ return await sSet(KEY_MEMBERS, members); }
-
-/* 관리자가 파이어베이스 로그인을 했는지. 회원 이름 선택과는 다른 절차다. */
-function isAdminAuthed(){
-  try{ return !!firebase.auth().currentUser; }catch(e){ return false; }
-}
-function adminEmail(){
-  try{ return (firebase.auth().currentUser||{}).email||''; }catch(e){ return ''; }
-}
-function authReady(){
-  return !!((window.CINESYS_CONFIG||{}).FIREBASE_API_KEY);
-}
-
-/* 파이어베이스로 로그인한 이메일에 맞는 회원을 찾아 '나'로 설정한다.
-   명단에 없는 계정이어도 관리는 할 수 있게 둔다. */
-function adoptAdminUser(){
-  const em=(adminEmail()||'').toLowerCase();
-  if(!em) return;
-  const m=members.find(x=>(x.email||'').toLowerCase()===em);
-  if(m){
-    localStorage.setItem(KEY_MY_ID, m.id);
-    currentUser={memberId:m.id, displayName:m.name, email:m.email||''};
-  }else if(!currentUser){
-    currentUser={memberId:'', displayName:em.split('@')[0], email:em};
-  }
-}
-
-/* ── 관리자 로그인 ── */
-async function adminLogin(){
-  if(!authReady()){ toast('로그인 설정(FIREBASE_API_KEY)이 아직 없습니다'); return; }
-  openModal('관리자 로그인',
-    `<p style="font-size:12.5px;color:var(--ink2);line-height:1.7;margin-bottom:12px">
-       멤버 관리는 로그인한 운영진만 볼 수 있습니다.<br>
-       <span style="color:var(--ink3)">이름 선택과는 다른 계정입니다. 사내 EP 비밀번호와는 무관합니다.</span></p>
-     <div class="field"><label>이메일</label><input id="alEmail" type="email" autocomplete="username" placeholder="example@fursys.com"></div>
-     <div class="field"><label>비밀번호</label><input id="alPw" type="password" autocomplete="current-password"></div>
-     <div id="alErr" style="font-size:12px;color:var(--burgundy);min-height:16px;line-height:1.5"></div>`,
-    async()=>{
-      const err=document.getElementById('alErr');
-      const em=(document.getElementById('alEmail').value||'').trim();
-      const pw=document.getElementById('alPw').value||'';
-      if(!em||!pw){ err.textContent='이메일과 비밀번호를 입력해주세요'; return false; }
-      try{ await firebase.auth().signInWithEmailAndPassword(em,pw); }
-      catch(e){
-        const msg={'auth/invalid-credential':'이메일 또는 비밀번호가 맞지 않습니다',
-                   'auth/user-not-found':'등록되지 않은 계정입니다',
-                   'auth/wrong-password':'비밀번호가 맞지 않습니다',
-                   'auth/too-many-requests':'시도가 많아 잠시 막혔습니다. 조금 뒤에 다시 해주세요',
-                   'auth/invalid-api-key':'로그인 설정이 잘못됐습니다 (API 키 확인 필요)'}[e.code];
-        err.textContent=msg||('로그인 실패 — '+(e.code||e.message));
-        return false;
-      }
-      adoptAdminUser();
-      reEvalAuth();
-      toast((currentUser&&currentUser.displayName?currentUser.displayName+'님, ':'')+'관리자로 로그인했습니다 ✓');
-    },'로그인','primary');
-  setTimeout(()=>{ const el=document.getElementById('alEmail'); if(el) el.focus(); },50);
-}
-
-async function adminLogout(){
-  try{ await firebase.auth().signOut(); }catch(e){}
-  reEvalAuth();
-  toast('관리자 로그아웃했습니다');
-}
-
-/* 로그인 상태가 바뀌면 민감칸을 다시 불러오고 권한 화면을 다시 그린다.
-   새로고침해도 관리자로 들어온 상태가 유지된다(파이어베이스가 세션을 기억한다).
-   권한이 실제로 바뀐 때만 reEvalAuth 를 불러, 작업 중에 탭이 튀지 않게 한다. */
-let lastAdminState=null;
-try{
-  firebase.auth().onAuthStateChanged(async u=>{
-    if(u) adoptAdminUser();
-    if(!membersReady) return;
-    const now=isAdmin();
-    if(now===lastAdminState){ updateAuthArea(); renderMembers(); return; }
-    lastAdminState=now;
-    reEvalAuth();
-  });
-}catch(e){ console.warn('인증 상태 감시 불가',e); }
 
 async function saveIndex(){ await sSet(KEY_INDEX, monthIndex); }
 
@@ -4395,15 +4309,7 @@ function renderReviewerBoard(){
 }
 
 /* ============== MEMBERS ============== */
-function renderAdminAuthBox(){
-  const box=document.getElementById('adminAuthBox');
-  if(!box) return;
-  if(!isAdminAuthed()){ box.innerHTML=''; return; }
-  box.innerHTML='<span style="font-size:11.5px;color:var(--ink3)">🔓 '+esc(adminEmail())+'</span>';
-}
-
 function renderMembers(){
-  renderAdminAuthBox();
   const t=document.getElementById('membersTbl');
   const countEl=document.getElementById('memberCount');
   const active=activeMembers();
